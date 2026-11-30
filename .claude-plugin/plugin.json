@@ -1,0 +1,6 @@
+{
+  "name": "session-panel",
+  "version": "0.1.0",
+  "description": "오른쪽 패널에 세션 모델·effort·컨텍스트, 사용 한도, 저장소·브랜치·PR, 서브에이전트를 보여 준다",
+  "types": "./types/index.d.ts"
+}
