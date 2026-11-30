@@ -10,3 +10,20 @@ Claude Code 오른쪽 패널에 세션 모델 · effort · 컨텍스트, 사용 
 ```
 
 설치 후 `/session-panel` 로 패널을 연다.
+
+## 업데이트
+
+```
+/plugin marketplace update session-panel
+/plugin update session-panel@session-panel
+/reload-plugins
+```
+
+`/reload-plugins` 로 반영되지 않으면 Claude Code 를 다시 시작한다.
+
+## 삭제
+
+```
+/plugin uninstall session-panel@session-panel
+/plugin marketplace remove session-panel
+```
