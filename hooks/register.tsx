@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
-import type { GitInfo, PullRequest, SessionModel, UsageReading } from '../types'
+import type { GitInfo, PullRequest, RateLimitReading, SessionModel, UsageReading } from '../types'
 import {
   basename,
   effortPercent,
@@ -10,6 +10,7 @@ import {
   formatRateLimitLabel,
   formatSeconds,
   formatTokens,
+  isRateLimitReading,
   modelColor,
   padToWidth,
   shortenHomePath,
@@ -259,6 +260,34 @@ const isAgentRunning = (agent: AgentInfo): boolean => RUNNING_STATUSES.includes(
 
 const SPINNER_FRAMES = ['◐', '◓', '◑', '◒']
 
+const LAST_RATE_LIMITS_KEY = 'lastRateLimits'
+
+const readConfiguredEffort = async ($: EngineInterface): Promise<string | undefined> => {
+  const effortFromEnv = await $.env.get('CLAUDE_CODE_EFFORT_LEVEL')
+
+  if (effortFromEnv !== undefined && effortFromEnv !== 'auto' && effortFromEnv !== 'unset') {
+    return effortFromEnv
+  }
+
+  const effortFromSettings = await $.settings.read({ key: 'effortLevel' })
+
+  return typeof effortFromSettings === 'string' ? effortFromSettings : undefined
+}
+
+const seedUsageReading = async ($: EngineInterface): Promise<void> => {
+  const { context, rateLimits } = await $.session.usage()
+  const storedRateLimits = await $.store.get(LAST_RATE_LIMITS_KEY)
+  const seededRateLimits: RateLimitReading[] =
+    rateLimits.length > 0
+      ? rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt }))
+      : Array.isArray(storedRateLimits) ? storedRateLimits.filter(isRateLimitReading) : []
+
+  await update($, usageReadingAtom, previous => ({
+    contextPercent: previous.contextPercent ?? context.percent,
+    rateLimits: previous.rateLimits.length > 0 ? previous.rateLimits : seededRateLimits,
+  }))
+}
+
 let areTimersStarted = false
 
 const startTimersOnce = ($: EngineInterface): void => {
@@ -278,7 +307,9 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     const model = await $.session.model()
-    await update($, sessionModelAtom, previous => ({ ...previous, model }))
+    const effort = await readConfiguredEffort($)
+    await update($, sessionModelAtom, previous => ({ ...previous, model, effort: previous.effort ?? effort }))
+    await seedUsageReading($)
     await $.command.register({ name: 'session-panel', description: '세션 패널을 연다' })
     void $.ui.open({ id: PANE_ID, title: PANE_TITLE })
     void refreshAll($)
@@ -311,6 +342,7 @@ export const register: Register = on => {
       rateLimits: e.rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt })),
     }
     await update($, usageReadingAtom, () => usageReading)
+    await $.store.set(LAST_RATE_LIMITS_KEY, usageReading.rateLimits)
 
     return next(e)
   })

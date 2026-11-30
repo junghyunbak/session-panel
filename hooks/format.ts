@@ -1,3 +1,5 @@
+import type { RateLimitReading } from '../types'
+
 export type BarParts = { filled: string; empty: string }
 
 export const splitBar = (percent: number, width: number): BarParts => {
@@ -85,3 +87,11 @@ export const padToWidth = (text: string, width: number): string => text + ' '.re
 export const shortenHomePath = (path: string): string => path.replace(/^\/(Users|home)\/[^/]+/, '~')
 
 export const basename = (path: string): string => path.split('/').filter(Boolean).pop() ?? path
+
+export const isRateLimitReading = (value: unknown): value is RateLimitReading =>
+  typeof value === 'object' &&
+  value !== null &&
+  'kind' in value &&
+  typeof value.kind === 'string' &&
+  'percentUsed' in value &&
+  typeof value.percentUsed === 'number'

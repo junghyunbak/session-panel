@@ -8,7 +8,7 @@
       "name": "session-panel",
       "source": "./",
       "description": "오른쪽 패널에 세션 모델·컨텍스트·사용 한도·브랜치·PR·에이전트를 보여 준다",
-      "version": "0.1.0"
+      "version": "0.1.1"
     }
   ]
 }
