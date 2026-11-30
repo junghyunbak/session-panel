@@ -116,16 +116,24 @@ const refreshGitInfo = async ($: EngineInterface): Promise<GitInfo> => {
     previousGitInfo.pullRequestCheckedBranch !== branch ||
     now - previousGitInfo.pullRequestCheckedAt > PULL_REQUEST_RECHECK_MS
 
-  const gitInfo: GitInfo = {
+  const localGitInfo: GitInfo = {
     cwd,
     repoRoot,
     repoName: basename(repoRoot),
     branch,
-    pullRequest: isPullRequestStale ? await findOpenPullRequest($, repoRoot) : previousGitInfo.pullRequest,
-    pullRequestCheckedBranch: branch,
-    pullRequestCheckedAt: isPullRequestStale ? now : previousGitInfo.pullRequestCheckedAt,
+    pullRequest: previousGitInfo.pullRequestCheckedBranch === branch ? previousGitInfo.pullRequest : undefined,
+    pullRequestCheckedBranch: previousGitInfo.pullRequestCheckedBranch,
+    pullRequestCheckedAt: previousGitInfo.pullRequestCheckedAt,
     changedFileCount,
   }
+  await update($, gitInfoAtom, () => localGitInfo)
+
+  if (!isPullRequestStale) {
+    return localGitInfo
+  }
+
+  const pullRequest = await findOpenPullRequest($, repoRoot)
+  const gitInfo: GitInfo = { ...localGitInfo, pullRequest, pullRequestCheckedBranch: branch, pullRequestCheckedAt: now }
   await update($, gitInfoAtom, () => gitInfo)
 
   return gitInfo
