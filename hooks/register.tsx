@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
-import type { GitInfo, PullRequest, RateLimitReading, SessionModel, UsageReading } from '../types'
+import type { GitInfo, PaneTab, PullRequest, RateLimitReading, SessionModel, UsageReading } from '../types'
 import {
   basename,
   effortPercent,
@@ -31,11 +31,30 @@ const HINT_COLOR = '#5c6370'
 const BAR_RESERVED_COLUMNS = 25
 const EFFORT_BAR_WIDTH = 5
 
+const MCP_STATE_MARKS: Record<string, { mark: string; color: string; label: string }> = {
+  connected: { mark: '●', color: '#4ade80', label: '연결' },
+  pending: { mark: '◌', color: '#facc15', label: '연결 중' },
+  'needs-auth': { mark: '◍', color: '#fb923c', label: '인증 필요' },
+  failed: { mark: '✗', color: '#f87171', label: '실패' },
+  disabled: { mark: '○', color: HINT_COLOR, label: '꺼짐' },
+}
+
+const PANE_TABS: { id: PaneTab; label: string }[] = [
+  { id: 'session', label: '세션' },
+  { id: 'shortcuts', label: '바로가기' },
+  { id: 'mcp', label: 'MCP' },
+]
+
+const MCP_STATE_ORDER = ['connected', 'pending', 'needs-auth', 'failed', 'disabled']
+
 const EMPTY_GIT_INFO: GitInfo = { pullRequestCheckedAt: 0 }
 
 const sessionModelAtom = atom({ plugin: 'session-panel', key: 'sessionModel' } as const, {}, { shape: 'v1' })
 const gitInfoAtom = atom({ plugin: 'session-panel', key: 'gitInfo' } as const, EMPTY_GIT_INFO, { shape: 'v1' })
 const usageReadingAtom = atom({ plugin: 'session-panel', key: 'usageReading' } as const, { rateLimits: [] }, { shape: 'v1' })
+const activeTabAtom = atom({ plugin: 'session-panel', key: 'activeTab' } as const, 'session', { shape: 'v1' })
+const mcpSearchQueryAtom = atom({ plugin: 'session-panel', key: 'mcpSearchQuery' } as const, '', { shape: 'v1' })
+const favoriteMcpServersAtom = atom({ plugin: 'session-panel', key: 'favoriteMcpServers' } as const, [], { shape: 'v1' })
 const isCompactingAtom = atom({ plugin: 'session-panel', key: 'isCompacting' } as const, false, { shape: 'v1' })
 
 const compactContext = async ($: EngineInterface): Promise<void> => {
@@ -270,6 +289,24 @@ const SPINNER_FRAMES = ['◐', '◓', '◑', '◒']
 
 const LAST_RATE_LIMITS_KEY = 'lastRateLimits'
 
+const FAVORITE_MCP_SERVERS_KEY = 'favoriteMcpServers'
+
+const seedFavoriteMcpServers = async ($: EngineInterface): Promise<void> => {
+  const storedFavorites = await $.store.get(FAVORITE_MCP_SERVERS_KEY)
+  const favoriteNames = Array.isArray(storedFavorites)
+    ? storedFavorites.filter((name): name is string => typeof name === 'string')
+    : []
+
+  await update($, favoriteMcpServersAtom, () => favoriteNames)
+}
+
+const toggleFavoriteMcpServer = async ($: EngineInterface, serverName: string): Promise<void> => {
+  const favoriteNames = await update($, favoriteMcpServersAtom, previous =>
+    previous.includes(serverName) ? previous.filter(name => name !== serverName) : [...previous, serverName],
+  )
+  await $.store.set(FAVORITE_MCP_SERVERS_KEY, favoriteNames)
+}
+
 const readConfiguredEffort = async ($: EngineInterface): Promise<string | undefined> => {
   const effortFromEnv = await $.env.get('CLAUDE_CODE_EFFORT_LEVEL')
 
@@ -309,6 +346,95 @@ const startTimersOnce = ($: EngineInterface): void => {
   void refreshAll($)
 }
 
+const reloadPlugins = async ($: EngineInterface): Promise<void> => {
+  try {
+    await $.command.run({ command: 'reload-plugins' })
+    $.ui.toast('플러그인과 MCP 서버를 다시 불러왔다')
+  } catch (error) {
+    $.ui.toast(`다시 불러오지 못했다: ${String(error)}`)
+  }
+}
+
+const renderMcpServers = async (
+  $: EngineInterface,
+  Box: ReturnType<EngineInterface['ui']['resolve']>['Box'],
+  Text: ReturnType<EngineInterface['ui']['resolve']>['Text'],
+  Input: ReturnType<EngineInterface['ui']['resolve']>['Input'],
+  Button: ReturnType<EngineInterface['ui']['resolve']>['Button'],
+): Promise<JSX.Element> => {
+  const { value: mcpServers } = await $.state.get({ plugin: 'engine', key: 'servers' })
+  const mcpSearchQuery = await read($, mcpSearchQueryAtom)
+  const normalizedQuery = mcpSearchQuery.trim().toLowerCase()
+  const favoriteNames = await read($, favoriteMcpServersAtom)
+
+  if (mcpServers === undefined) {
+    return <Text dimColor>이 환경에서는 MCP 서버 목록을 읽을 수 없다</Text>
+  }
+
+  const sortedMcpServers = [...mcpServers].sort(
+    (left, right) =>
+      MCP_STATE_ORDER.indexOf(left.state) - MCP_STATE_ORDER.indexOf(right.state) || left.name.localeCompare(right.name),
+  )
+  const connectedMcpServerCount = sortedMcpServers.filter(server => server.state === 'connected').length
+  const matchedMcpServers = sortedMcpServers.filter(server => server.name.toLowerCase().includes(normalizedQuery))
+  const updateQuery = (value: string) => void update($, mcpSearchQueryAtom, () => value)
+  const favoriteMcpServers = matchedMcpServers.filter(server => favoriteNames.includes(server.name))
+  const otherMcpServers = matchedMcpServers.filter(server => !favoriteNames.includes(server.name))
+
+  const serverRow = (server: (typeof sortedMcpServers)[number]) => {
+    const stateMark = MCP_STATE_MARKS[server.state] ?? { mark: '·', color: HINT_COLOR, label: server.state }
+    const isFavorite = favoriteNames.includes(server.name)
+
+    return (
+      <Box key={`mcp-${server.name}`} flexDirection="row" justifyContent="space-between">
+        <Box flexDirection="row" flexShrink={1}>
+          <Button
+            key={`favorite-${server.name}`}
+            plain
+            label={isFavorite ? '즐겨찾기 해제' : '즐겨찾기'}
+            onPress={() => void toggleFavoriteMcpServer($, server.name)}
+          >
+            <Text color={isFavorite ? '#facc15' : HINT_COLOR}>{isFavorite ? '★' : '☆'}</Text>
+          </Button>
+          <Text wrap="truncate-end">
+            {' '}<Text color={stateMark.color}>{stateMark.mark}</Text> {server.name}
+            <Text dimColor> {server.scope}</Text>
+          </Text>
+        </Box>
+        <Text color={stateMark.color}>{stateMark.label}</Text>
+      </Box>
+    )
+  }
+
+  return (
+    <Box flexDirection="column">
+      <Input key="mcp-search" label="검색" placeholder="서버 이름" value={mcpSearchQuery} onInput={updateQuery} onSubmit={updateQuery} />
+      <Box flexDirection="row" justifyContent="space-between">
+        <Text dimColor>
+          {normalizedQuery === ''
+            ? `연결 ${connectedMcpServerCount} / ${sortedMcpServers.length}`
+            : `일치 ${matchedMcpServers.length} / ${sortedMcpServers.length} · 연결 ${connectedMcpServerCount}`}
+        </Text>
+        <Button key="reload-plugins" plain label="새로고침" onPress={() => void reloadPlugins($)}>
+          <Text color="#4ade80">↻ 새로고침</Text>
+        </Button>
+      </Box>
+      {favoriteMcpServers.length > 0 && (
+        <Box flexDirection="column" marginTop={1}>
+          <Text bold>즐겨찾기</Text>
+          {favoriteMcpServers.map(serverRow)}
+        </Box>
+      )}
+      {otherMcpServers.length > 0 && (
+        <Box flexDirection="column" marginTop={1}>
+          {favoriteMcpServers.length > 0 && <Text bold>나머지</Text>}
+          {otherMcpServers.map(serverRow)}
+        </Box>
+      )}
+    </Box>
+  )
+}
+
 export const register: Register = on => {
   areTimersStarted = false
 
@@ -318,6 +444,7 @@ export const register: Register = on => {
     const effort = await readConfiguredEffort($)
     await update($, sessionModelAtom, previous => ({ ...previous, model, effort: previous.effort ?? effort }))
     await seedUsageReading($)
+    await seedFavoriteMcpServers($)
     await $.command.register({ name: 'session-panel', description: '세션 패널을 연다' })
     void $.ui.open({ id: PANE_ID, title: PANE_TITLE })
     void refreshAll($)
@@ -372,8 +499,83 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e) => {
     startTimersOnce($)
-    const { Box, Text, Button, Link } = $.ui.resolve(e)
+    const { Box, Text, Button, Link, Input } = $.ui.resolve(e)
     const bodyColumns = e.props.bodyColumns
+    const activeTab = await read($, activeTabAtom)
+    const home = await $.env.get('HOME')
+    const existingPathOrUndefined = async (path: string | undefined) =>
+      path !== undefined && (await $.fs.exists(path)) ? path : undefined
+    const globalSettingsPath = await existingPathOrUndefined(home === undefined ? undefined : `${home}/.claude/settings.json`)
+    const globalClaudeMdPath = await existingPathOrUndefined(home === undefined ? undefined : `${home}/.claude/CLAUDE.md`)
+    const localClaudeMdPath = await findLocalFile($, ['CLAUDE.md', '.claude/CLAUDE.md'])
+    const localSettingsPath = await findLocalFile($, ['.claude/settings.json', '.claude/settings.local.json'])
+
+    const tabBar = (
+      <Box flexDirection="row" columnGap={1} marginBottom={1}>
+        {PANE_TABS.map(tab =>
+          tab.id === activeTab ? (
+            <Text key={`tab-${tab.id}`} bold inverse>{` ${tab.label} `}</Text>
+          ) : (
+            <Button key={`tab-${tab.id}`} plain label={tab.label} onPress={() => void update($, activeTabAtom, () => tab.id)}>
+              <Text dimColor>{` ${tab.label} `}</Text>
+            </Button>
+          ),
+        )}
+      </Box>
+    )
+
+    if (activeTab === 'shortcuts') {
+      return (
+        <Box flexDirection="column">
+          {tabBar}
+          <Box flexDirection="column">
+        <Box flexDirection="row" columnGap={3} flexWrap="wrap">
+          {globalClaudeMdPath === undefined ? (
+            <Text color={HINT_COLOR} dimColor>◆ 전역 CLAUDE.md</Text>
+          ) : (
+            <Button key="open-global-claude-md" plain label="전역 CLAUDE.md" onPress={() => void openGlobalClaudeMd($)}>
+              <Text color="#c084fc">◆ 전역 CLAUDE.md</Text>
+            </Button>
+          )}
+          {localClaudeMdPath === undefined ? (
+            <Text color={HINT_COLOR} dimColor>◇ 로컬 CLAUDE.md</Text>
+          ) : (
+            <Button key="open-local-claude-md" plain label="로컬 CLAUDE.md" onPress={() => void openLocalClaudeMd($)}>
+              <Text color="#22d3ee">◇ 로컬 CLAUDE.md</Text>
+            </Button>
+          )}
+        </Box>
+        <Box flexDirection="row" columnGap={3} flexWrap="wrap">
+          {globalSettingsPath === undefined ? (
+            <Text color={HINT_COLOR} dimColor>⚙ 전역 settings.json</Text>
+          ) : (
+            <Link href={`file://${encodeURI(globalSettingsPath)}`}>
+              <Text color="#c084fc">⚙ 전역 settings.json</Text>
+            </Link>
+          )}
+          {localSettingsPath === undefined ? (
+            <Text color={HINT_COLOR} dimColor>⚙ 로컬 settings.json</Text>
+          ) : (
+            <Link href={`file://${encodeURI(localSettingsPath)}`}>
+              <Text color="#22d3ee">⚙ 로컬 settings.json</Text>
+            </Link>
+          )}
+        </Box>
+          </Box>
+        </Box>
+      )
+    }
+
+    if (activeTab === 'mcp') {
+      return (
+        <Box flexDirection="column">
+          {tabBar}
+          <Box flexDirection="column">
+            {await renderMcpServers($, Box, Text, Input, Button)}
+          </Box>
+        </Box>
+      )
+    }
     const barWidth = fitBarWidth(bodyColumns, BAR_RESERVED_COLUMNS)
     const isCompacting = await read($, isCompactingAtom)
     const sessionModel = await read($, sessionModelAtom)
@@ -383,13 +585,6 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const { startedAt } = await $.session.usage()
     const sessionRoot = await $.session.root()
-    const home = await $.env.get('HOME')
-    const existingPathOrUndefined = async (path: string | undefined) =>
-      path !== undefined && (await $.fs.exists(path)) ? path : undefined
-    const globalSettingsPath = await existingPathOrUndefined(home === undefined ? undefined : `${home}/.claude/settings.json`)
-    const globalClaudeMdPath = await existingPathOrUndefined(home === undefined ? undefined : `${home}/.claude/CLAUDE.md`)
-    const localClaudeMdPath = await findLocalFile($, ['CLAUDE.md', '.claude/CLAUDE.md'])
-    const localSettingsPath = await findLocalFile($, ['.claude/settings.json', '.claude/settings.local.json'])
 
     const sectionHeader = (title: string, aside?: string, isFirstSection = false) => (
       <Box flexDirection="column">
@@ -467,6 +662,8 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
+        {tabBar}
+        <Box flexDirection="column">
         {sectionHeader('세션', undefined, true)}
         <Box flexDirection="row">
           <Box width={LABEL_WIDTH} flexShrink={0}>
@@ -582,40 +779,6 @@ export const register: Register = on => {
           </Box>
         ))}
 
-        {sectionHeader('바로가기')}
-        <Box flexDirection="row" columnGap={3} flexWrap="wrap">
-          {globalClaudeMdPath === undefined ? (
-            <Text color={HINT_COLOR} dimColor>◆ 전역 CLAUDE.md</Text>
-          ) : (
-            <Button key="open-global-claude-md" plain label="전역 CLAUDE.md" onPress={() => void openGlobalClaudeMd($)}>
-              <Text color="#c084fc">◆ 전역 CLAUDE.md</Text>
-            </Button>
-          )}
-          {localClaudeMdPath === undefined ? (
-            <Text color={HINT_COLOR} dimColor>◇ 로컬 CLAUDE.md</Text>
-          ) : (
-            <Button key="open-local-claude-md" plain label="로컬 CLAUDE.md" onPress={() => void openLocalClaudeMd($)}>
-              <Text color="#22d3ee">◇ 로컬 CLAUDE.md</Text>
-            </Button>
-          )}
-        </Box>
-        <Box flexDirection="row" columnGap={3} flexWrap="wrap">
-          {globalSettingsPath === undefined ? (
-            <Text color={HINT_COLOR} dimColor>⚙ 전역 settings.json</Text>
-          ) : (
-            <Link href={`file://${encodeURI(globalSettingsPath)}`}>
-              <Text color="#c084fc">⚙ 전역 settings.json</Text>
-            </Link>
-          )}
-          {localSettingsPath === undefined ? (
-            <Text color={HINT_COLOR} dimColor>⚙ 로컬 settings.json</Text>
-          ) : (
-            <Link href={`file://${encodeURI(localSettingsPath)}`}>
-              <Text color="#22d3ee">⚙ 로컬 settings.json</Text>
-            </Link>
-          )}
-        </Box>
-
         {sectionHeader('git')}
           {labeledRow('저장소', gitInfo.repoName ?? '')}
           {labeledRow('브랜치', gitInfo.branch === undefined ? '' : <Text color="#facc15">⎇ {gitInfo.branch}</Text>)}
@@ -634,6 +797,7 @@ export const register: Register = on => {
             '변경 파일',
             gitInfo.changedFileCount === undefined ? '' : <Text color={gitInfo.changedFileCount > 0 ? '#facc15' : '#4ade80'}>{`${gitInfo.changedFileCount}개`}</Text>,
           )}
+        </Box>
       </Box>
     )
   })
