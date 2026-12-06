@@ -43,6 +43,7 @@ const PANE_TABS: { id: PaneTab; label: string }[] = [
   { id: 'session', label: '세션' },
   { id: 'shortcuts', label: '바로가기' },
   { id: 'mcp', label: 'MCP' },
+  { id: 'skills', label: '스킬' },
 ]
 
 const MCP_STATE_ORDER = ['connected', 'pending', 'needs-auth', 'failed', 'disabled']
@@ -55,6 +56,8 @@ const usageReadingAtom = atom({ plugin: 'session-panel', key: 'usageReading' } a
 const activeTabAtom = atom({ plugin: 'session-panel', key: 'activeTab' } as const, 'session', { shape: 'v1' })
 const mcpSearchQueryAtom = atom({ plugin: 'session-panel', key: 'mcpSearchQuery' } as const, '', { shape: 'v1' })
 const favoriteMcpServersAtom = atom({ plugin: 'session-panel', key: 'favoriteMcpServers' } as const, [], { shape: 'v1' })
+const skillSearchQueryAtom = atom({ plugin: 'session-panel', key: 'skillSearchQuery' } as const, '', { shape: 'v1' })
+const favoriteSkillsAtom = atom({ plugin: 'session-panel', key: 'favoriteSkills' } as const, [], { shape: 'v1' })
 const isCompactingAtom = atom({ plugin: 'session-panel', key: 'isCompacting' } as const, false, { shape: 'v1' })
 
 const compactContext = async ($: EngineInterface): Promise<void> => {
@@ -300,6 +303,24 @@ const seedFavoriteMcpServers = async ($: EngineInterface): Promise<void> => {
   await update($, favoriteMcpServersAtom, () => favoriteNames)
 }
 
+const FAVORITE_SKILLS_KEY = 'favoriteSkills'
+
+const seedFavoriteSkills = async ($: EngineInterface): Promise<void> => {
+  const storedFavorites = await $.store.get(FAVORITE_SKILLS_KEY)
+  const favoriteNames = Array.isArray(storedFavorites)
+    ? storedFavorites.filter((name): name is string => typeof name === 'string')
+    : []
+
+  await update($, favoriteSkillsAtom, () => favoriteNames)
+}
+
+const toggleFavoriteSkill = async ($: EngineInterface, skillName: string): Promise<void> => {
+  const favoriteNames = await update($, favoriteSkillsAtom, previous =>
+    previous.includes(skillName) ? previous.filter(name => name !== skillName) : [...previous, skillName],
+  )
+  await $.store.set(FAVORITE_SKILLS_KEY, favoriteNames)
+}
+
 const toggleFavoriteMcpServer = async ($: EngineInterface, serverName: string): Promise<void> => {
   const favoriteNames = await update($, favoriteMcpServersAtom, previous =>
     previous.includes(serverName) ? previous.filter(name => name !== serverName) : [...previous, serverName],
@@ -355,6 +376,8 @@ const reloadPlugins = async ($: EngineInterface): Promise<void> => {
   }
 }
 
+const ignoreSubmit = (): void => undefined
+
 const renderMcpServers = async (
   $: EngineInterface,
   Box: ReturnType<EngineInterface['ui']['resolve']>['Box'],
@@ -408,7 +431,16 @@ const renderMcpServers = async (
 
   return (
     <Box flexDirection="column">
-      <Input key="mcp-search" label="검색" placeholder="서버 이름" value={mcpSearchQuery} onInput={updateQuery} onSubmit={updateQuery} />
+      <Box flexDirection="row">
+        <Box flexGrow={1} flexShrink={1}>
+          <Input key="mcp-search" label="검색" placeholder="서버 이름" value={mcpSearchQuery} onInput={updateQuery} onSubmit={ignoreSubmit} />
+        </Box>
+        {mcpSearchQuery !== '' && (
+          <Button key="mcp-search-clear" plain label="검색어 지우기" onPress={() => updateQuery('')}>
+            <Text color="#f87171">{' ✕ '}</Text>
+          </Button>
+        )}
+      </Box>
       <Box flexDirection="row" justifyContent="space-between">
         <Text dimColor>
           {normalizedQuery === ''
@@ -435,6 +467,87 @@ const renderMcpServers = async (
   )
 }
 
+const INSTALLED_SKILL_SOURCES = ['user', 'plugin']
+
+const renderSkills = async (
+  $: EngineInterface,
+  Box: ReturnType<EngineInterface['ui']['resolve']>['Box'],
+  Text: ReturnType<EngineInterface['ui']['resolve']>['Text'],
+  Input: ReturnType<EngineInterface['ui']['resolve']>['Input'],
+  Button: ReturnType<EngineInterface['ui']['resolve']>['Button'],
+): Promise<JSX.Element> => {
+  const installedSkills = (await $.command.list())
+    .filter(command => INSTALLED_SKILL_SOURCES.includes(command.source))
+    .sort((left, right) => left.name.localeCompare(right.name))
+  const skillSearchQuery = await read($, skillSearchQueryAtom)
+  const normalizedQuery = skillSearchQuery.trim().toLowerCase()
+  const favoriteNames = await read($, favoriteSkillsAtom)
+  const matchedSkills = installedSkills.filter(
+    skill => skill.name.toLowerCase().includes(normalizedQuery) || skill.description.toLowerCase().includes(normalizedQuery),
+  )
+  const favoriteSkills = matchedSkills.filter(skill => favoriteNames.includes(skill.name))
+  const otherSkills = matchedSkills.filter(skill => !favoriteNames.includes(skill.name))
+  const updateQuery = (value: string) => void update($, skillSearchQueryAtom, () => value)
+
+  const skillRow = (skill: (typeof installedSkills)[number]) => {
+    const isFavorite = favoriteNames.includes(skill.name)
+
+    return (
+      <Box key={`skill-${skill.name}`} flexDirection="column">
+        <Box flexDirection="row">
+          <Button
+            key={`favorite-skill-${skill.name}`}
+            plain
+            label={isFavorite ? '즐겨찾기 해제' : '즐겨찾기'}
+            onPress={() => void toggleFavoriteSkill($, skill.name)}
+          >
+            <Text color={isFavorite ? '#facc15' : HINT_COLOR}>{isFavorite ? '★' : '☆'}</Text>
+          </Button>
+          <Text wrap="truncate-end">
+            {' '}<Text color="#93c5fd">/{skill.name}</Text>
+            <Text dimColor> {skill.source === 'user' ? 'user' : skill.plugin ?? 'plugin'}</Text>
+          </Text>
+        </Box>
+        {skill.description !== '' && (
+          <Box paddingLeft={2}>
+            <Text dimColor wrap="truncate-end">{skill.description}</Text>
+          </Box>
+        )}
+      </Box>
+    )
+  }
+
+  return (
+    <Box flexDirection="column">
+      <Box flexDirection="row">
+        <Box flexGrow={1} flexShrink={1}>
+          <Input key="skill-search" label="검색" placeholder="이름 · 설명" value={skillSearchQuery} onInput={updateQuery} onSubmit={ignoreSubmit} />
+        </Box>
+        {skillSearchQuery !== '' && (
+          <Button key="skill-search-clear" plain label="검색어 지우기" onPress={() => updateQuery('')}>
+            <Text color="#f87171">{' ✕ '}</Text>
+          </Button>
+        )}
+      </Box>
+      <Text dimColor>
+        {normalizedQuery === '' ? `${installedSkills.length}개` : `일치 ${matchedSkills.length} / ${installedSkills.length}`}
+      </Text>
+      {favoriteSkills.length > 0 && (
+        <Box flexDirection="column" marginTop={1}>
+          <Text bold>즐겨찾기</Text>
+          {favoriteSkills.map(skillRow)}
+        </Box>
+      )}
+      {otherSkills.length > 0 && (
+        <Box flexDirection="column" marginTop={1}>
+          {favoriteSkills.length > 0 && <Text bold>나머지</Text>}
+          {otherSkills.map(skillRow)}
+        </Box>
+      )}
+    </Box>
+  )
+}
+
 export const register: Register = on => {
   areTimersStarted = false
 
@@ -445,6 +558,7 @@ export const register: Register = on => {
     await update($, sessionModelAtom, previous => ({ ...previous, model, effort: previous.effort ?? effort }))
     await seedUsageReading($)
     await seedFavoriteMcpServers($)
+    await seedFavoriteSkills($)
     await $.command.register({ name: 'session-panel', description: '세션 패널을 연다' })
     void $.ui.open({ id: PANE_ID, title: PANE_TITLE })
     void refreshAll($)
@@ -562,6 +676,15 @@ export const register: Register = on => {
           )}
         </Box>
           </Box>
+        </Box>
+      )
+    }
+
+    if (activeTab === 'skills') {
+      return (
+        <Box flexDirection="column">
+          {tabBar}
+          {await renderSkills($, Box, Text, Input, Button)}
         </Box>
       )
     }

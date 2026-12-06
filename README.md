@@ -9,7 +9,7 @@ Claude Code 오른쪽 패널에 세션 모델 · effort · 컨텍스트, 사용 
 /plugin install session-panel@session-panel
 ```
 
-설치 후 `/session-panel` 로 패널을 연다. 패널 위쪽 탭으로 세션 정보 · 바로가기 · MCP 서버 연결 상태를 오간다.
+설치 후 `/session-panel` 로 패널을 연다. 패널 위쪽 탭으로 세션 정보 · 바로가기 · MCP 서버 연결 상태 · 설치한 스킬을 오간다.
 
 ## 업데이트
 

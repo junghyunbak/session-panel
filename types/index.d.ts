@@ -15,7 +15,7 @@ export type GitInfo = {
 
 export type RateLimitReading = { kind: string; percentUsed: number; resetsAt?: string }
 
-export type PaneTab = 'session' | 'shortcuts' | 'mcp'
+export type PaneTab = 'session' | 'shortcuts' | 'mcp' | 'skills'
 
 export type UsageReading = { contextPercent?: number; rateLimits: RateLimitReading[] }
 
@@ -29,6 +29,8 @@ declare module 'claude-code' {
       activeTab: Shaped<PaneTab>
       mcpSearchQuery: Shaped<string>
       favoriteMcpServers: Shaped<string[]>
+      skillSearchQuery: Shaped<string>
+      favoriteSkills: Shaped<string[]>
     }
   }
 }
