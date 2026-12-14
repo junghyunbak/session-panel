@@ -241,7 +241,7 @@ const isContextMove = (blocks: readonly { name: string }[]): boolean =>
 
 const openSessionFolderEdit = async ($: EngineInterface, currentPath: string): Promise<void> => {
   resetFolderHistory()
-  saveFolderEditor($, true, currentPath, insertStateAtEnd(currentPath))
+  saveFolderEditor($, true, currentPath, enterNormalState(insertStateAtEnd(currentPath), currentPath))
   void $.ui.focus({ requestId: PANE_ID, key: 'session-folder-field' })
 }
 
@@ -303,6 +303,70 @@ const moveSessionFolder = async ($: EngineInterface, input: string): Promise<voi
   } catch (error) {
     $.ui.toast(`세션 폴더를 옮기지 못했다: ${String(error)}`)
   }
+}
+
+const IMPORT_LINE = /^@(\S+)/
+
+const readGlobalInstructionsFromDisk = async ($: EngineInterface): Promise<LoadedInstructionFile[]> => {
+  const home = await $.env.get('HOME')
+
+  if (home === undefined) {
+    return []
+  }
+
+  const rootPath = `${home}/.claude/CLAUDE.md`
+
+  try {
+    const rootContent = await $.fs.read(rootPath)
+    const importPaths = rootContent
+      .split('\n')
+      .map(line => IMPORT_LINE.exec(line.trim())?.[1])
+      .filter((path): path is string => path !== undefined)
+      .map(path => (path.startsWith('~/') ? `${home}${path.slice(1)}` : path))
+    const imported = await Promise.all(
+      importPaths.map(async (path): Promise<LoadedInstructionFile | undefined> => {
+        try {
+          return { path, kind: 'user', parent: rootPath, content: (await $.fs.read(path)).slice(0, MAX_INSTRUCTION_CHARACTERS) }
+        } catch {
+          return undefined
+        }
+      }),
+    )
+
+    return [
+      { path: rootPath, kind: 'user', content: rootContent.slice(0, MAX_INSTRUCTION_CHARACTERS) },
+      ...imported.filter((file): file is LoadedInstructionFile => file !== undefined),
+    ]
+  } catch {
+    return []
+  }
+}
+
+const LOCAL_INSTRUCTION_NAMES = ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md']
+
+const readLocalInstructionsFromDisk = async ($: EngineInterface, sessionRoot: string, home: string | undefined): Promise<LoadedInstructionFile[]> => {
+  const folders: string[] = []
+  let folder = sessionRoot
+
+  while (folder !== '' && folder !== '/' && folder !== home) {
+    folders.unshift(folder)
+    folder = folder.slice(0, folder.lastIndexOf('/'))
+  }
+
+  const candidates = folders.flatMap(path => LOCAL_INSTRUCTION_NAMES.map(name => `${path}/${name}`))
+  const files = await Promise.all(
+    candidates.map(async (path): Promise<LoadedInstructionFile | undefined> => {
+      try {
+        const content = await $.fs.read(path)
+
+        return { path, kind: path.endsWith('CLAUDE.local.md') ? 'local' : 'project', content: content.slice(0, MAX_INSTRUCTION_CHARACTERS) }
+      } catch {
+        return undefined
+      }
+    }),
+  )
+
+  return files.filter((file): file is LoadedInstructionFile => file !== undefined)
 }
 
 const rereadInstructions = ($: EngineInterface): void => {
@@ -1240,9 +1304,15 @@ export const register: Register = on => {
 
     const claudeMdScope = await read($, claudeMdScopeAtom)
     const loadedInstructions = await read($, loadedInstructionsAtom)
-    const scopeInstructions = loadedInstructions.filter(
+    const recordedScopeInstructions = loadedInstructions.filter(
       file => GLOBAL_INSTRUCTION_KINDS.includes(file.kind) === (claudeMdScope === 'global'),
     )
+    const isDiskFallback = activeTab === 'claude-md' && (claudeMdScope === 'local' || recordedScopeInstructions.length === 0)
+    const scopeInstructions = !isDiskFallback
+      ? recordedScopeInstructions
+      : claudeMdScope === 'global'
+        ? await readGlobalInstructionsFromDisk($)
+        : await readLocalInstructionsFromDisk($, await $.session.root(), await $.env.get('HOME'))
     const claudeMdScopes: { id: ClaudeMdScope; label: string }[] = [
       { id: 'local', label: '로컬' },
       { id: 'global', label: '전역' },
@@ -1317,7 +1387,7 @@ export const register: Register = on => {
     )
 
     const sessionSection = (
-      <Box flexDirection="column" borderStyle="round" borderColor={HINT_COLOR} paddingLeft={1} paddingRight={1} marginBottom={1}>
+      <Box flexDirection="column" borderStyle="round" borderColor={HINT_COLOR} paddingLeft={1} paddingRight={1} marginBottom={1} rowGap={1}>
         <Box flexDirection="row">
           <Box width={LABEL_WIDTH} flexShrink={0}>
             <Text dimColor>모델</Text>
@@ -1425,30 +1495,29 @@ export const register: Register = on => {
     )
 
     if (activeTab === 'claude-md') {
-      const preview = scopeInstructions
-        .map(file => {
-          const kindLabel = INSTRUCTION_KIND_LABELS[file.kind] ?? file.kind
-          const importMark = file.parent === undefined ? '' : ' · 불러옴'
-
-          return `\`${shortenHomePath(file.path)}\` · ${kindLabel}${importMark}\n\n${file.content.replace(CONTROL_CHARACTERS, '')}`
-        })
-        .join('\n\n---\n\n')
-
       return frame(
-        <Box flexDirection="column" borderStyle="round" borderColor={HINT_COLOR} paddingLeft={1} paddingRight={1}>
+        <Box flexDirection="column">
           {scopeInstructions.length === 0 ? (
-            <Text color={HINT_COLOR} dimColor>
-              {claudeMdScope === 'global' ? '이 세션이 읽은 전역 지침이 기록되지 않았다' : '이 세션이 읽은 로컬 지침이 기록되지 않았다'}
-            </Text>
+            <Box borderStyle="round" borderColor={HINT_COLOR} paddingLeft={1} paddingRight={1}>
+              <Text color={HINT_COLOR} dimColor>
+                {claudeMdScope === 'global' ? '이 세션이 읽은 전역 지침이 기록되지 않았다' : '세션 폴더와 그 상위 폴더에 로컬 CLAUDE.md 가 없다'}
+              </Text>
+            </Box>
           ) : (
-            <Box overflowY="scroll">
-              <Markdown text={preview} />
+            <Box overflowY="scroll" flexDirection="column">
+              {scopeInstructions.map(file => (
+                <Box key={`instruction-${file.path}`} flexDirection="column" borderStyle="round" borderColor={HINT_COLOR} paddingLeft={1} paddingRight={1}>
+                  <Markdown text={file.content.replace(CONTROL_CHARACTERS, '')} />
+                </Box>
+              ))}
             </Box>
           )}
-          <Box flexDirection="row" marginTop={1}>
-            <Button key="reread-instructions" plain label="다시 읽기" onPress={() => rereadInstructions($)}>
-              <Text color="#4ade80">↻ 다시 읽기</Text>
-            </Button>
+          <Box flexDirection="column" borderStyle="round" borderColor={HINT_COLOR} paddingLeft={1} paddingRight={1}>
+            <Box flexDirection="row">
+              <Button key="reread-instructions" plain label="다시 읽기" onPress={() => rereadInstructions($)}>
+                <Text color="#4ade80">↻ 다시 읽기</Text>
+              </Button>
+            </Box>
           </Box>
         </Box>,
       )
