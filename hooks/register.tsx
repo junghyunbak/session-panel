@@ -23,6 +23,7 @@ import { enterNormalState, handleInsertKey, handleNormalKey, handleVisualKey, in
 const PANE_ID = 'session-panel'
 const folderLookup: { home: string | undefined; sessionRoot: string } = { home: undefined, sessionRoot: '/' }
 const PANE_TITLE = '세션 패널'
+const FOCUS_RETRY_MS = 150
 const PULL_REQUEST_RECHECK_MS = 5 * 60_000
 const AGENT_REDRAW_MS = 2_000
 const UPTIME_REDRAW_MS = 60_000
@@ -242,7 +243,12 @@ const isContextMove = (blocks: readonly { name: string }[]): boolean =>
 const openSessionFolderEdit = async ($: EngineInterface, currentPath: string): Promise<void> => {
   resetFolderHistory()
   saveFolderEditor($, true, currentPath, enterNormalState(insertStateAtEnd(currentPath), currentPath))
-  void $.ui.focus({ requestId: PANE_ID, key: 'session-folder-field' })
+  await update($, sessionFolderEditAtom, () => true)
+  const focused = await $.ui.focus({ requestId: PANE_ID, key: 'session-folder-field' })
+
+  if ('deny' in focused) {
+    $.clock.after(FOCUS_RETRY_MS, () => void $.ui.focus({ requestId: PANE_ID, key: 'session-folder-field' }))
+  }
 }
 
 const closeSessionFolderEdit = async ($: EngineInterface): Promise<void> => {
